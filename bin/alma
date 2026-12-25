@@ -16053,9 +16053,23 @@ Options:
             process.exit(1);
         }
 
+        // The packaged CLI ships without node_modules, so `import('ws')` fails
+        // there and we land on Node's built-in WebSocket, which has no `.on()`.
+        // Adapt it to the EventEmitter-style API used below.
+        if (typeof ws.on !== 'function') {
+            ws.on = (event, handler) => {
+                ws.addEventListener(event, e => {
+                    if (event === 'message') handler(e.data);
+                    else if (event === 'error') handler(new Error(e.error?.message || e.message || 'WebSocket error'));
+                    else handler(e);
+                });
+            };
+        }
+
         // Track state
         let fullText = '';
         let hadError = false;
+        let wsErrorLogged = false;
         let timedOut = false;
         const timeoutMs = timeoutSeconds * 1000;
         let inThinking = false; // tracks if we're inside a <think> block
@@ -16097,6 +16111,8 @@ Options:
 
             ws.on('error', err => {
                 console.error(`Error: WebSocket connection failed: ${err.message}`);
+                hadError = true;
+                wsErrorLogged = true;
                 if (timeout) clearTimeout(timeout);
                 reject(err);
             });
@@ -16347,8 +16363,13 @@ Options:
 
         try {
             await done;
-        } catch {
-            // WebSocket error already logged
+        } catch (err) {
+            // Never fail silently: a rejected run is an error exit, and if the
+            // WebSocket error handler did not already report it, report it here.
+            hadError = true;
+            if (!wsErrorLogged) {
+                console.error(`Error: ${err?.message || err}`);
+            }
         }
 
         // Output buffered text if --no-stream
