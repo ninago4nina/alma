@@ -10,7 +10,8 @@
  * is the one under test.
  */
 import { execFile } from 'node:child_process';
-import { copyFileSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -33,6 +34,24 @@ function packagedCliPath(): string {
     const dir = mkdtempSync(path.join(tmpdir(), 'alma-cli-'));
     const dest = path.join(dir, 'alma');
     copyFileSync(cliPath, dest);
+    return dest;
+}
+
+/**
+ * Copy the CLI into the real bundle layout: resources/cli/alma, with the ws
+ * package present at lib/node_modules/ws but not resolvable by bare specifier
+ * from the CLI. The CLI should find it relative to itself.
+ */
+function bundleCliPath(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), 'alma-bundle-'));
+    const cliDir = path.join(dir, 'resources', 'cli');
+    mkdirSync(cliDir, { recursive: true });
+    const dest = path.join(cliDir, 'alma');
+    copyFileSync(cliPath, dest);
+    const wsPkg = path.dirname(createRequire(import.meta.url).resolve('ws/package.json'));
+    const libModules = path.join(dir, 'lib', 'node_modules');
+    mkdirSync(libModules, { recursive: true });
+    symlinkSync(wsPkg, path.join(libModules, 'ws'), 'junction');
     return dest;
 }
 
@@ -82,9 +101,9 @@ async function fakeAlmaServer(onUpgrade: 'serve' | 'destroy'): Promise<string> {
     return `http://127.0.0.1:${address.port}`;
 }
 
-async function runCli(baseUrl: string) {
+async function runCli(baseUrl: string, cli: string = packagedCliPath()) {
     try {
-        const { stdout, stderr } = await execFileAsync(process.execPath, [packagedCliPath(), 'run', '-m', 'test:model', 'hi'], {
+        const { stdout, stderr } = await execFileAsync(process.execPath, [cli, 'run', '-m', 'test:model', 'hi'], {
             env: { ...process.env, ALMA_API_URL: baseUrl },
             timeout: 30_000,
         });
@@ -99,6 +118,13 @@ describe('alma run WebSocket fallback (packaged CLI, no ws package)', () => {
     it('streams the reply to stdout instead of exiting 0 with no output', async () => {
         const baseUrl = await fakeAlmaServer('serve');
         const { code, stdout } = await runCli(baseUrl);
+        expect(code).toBe(0);
+        expect(stdout).toContain('OK');
+    });
+
+    it('resolves ws from the bundle lib/ in the packaged layout', async () => {
+        const baseUrl = await fakeAlmaServer('serve');
+        const { code, stdout } = await runCli(baseUrl, bundleCliPath());
         expect(code).toBe(0);
         expect(stdout).toContain('OK');
     });

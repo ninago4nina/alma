@@ -16031,11 +16031,26 @@ Options:
         try {
             WS = (await import('ws')).default;
         } catch {
-            if (typeof WebSocket !== 'undefined') {
-                WS = WebSocket; // Node 22+ built-in
-            } else {
-                console.error('Error: WebSocket support not available');
-                process.exit(1);
+            // Packaged installs ship this CLI at resources/cli/alma with no
+            // node_modules next to it, but the bundle does contain ws under
+            // lib/node_modules/ — just not on the resolution path from here.
+            // Resolve it relative to this file before giving up on the real
+            // package; the built-in client below remains the fallback for
+            // layouts with no bundle to borrow from (e.g. a lone copy).
+            const cliDir = _path.dirname(__alma_filename);
+            for (const rel of ['../../lib/node_modules/ws/wrapper.mjs', '../lib/node_modules/ws/wrapper.mjs']) {
+                try {
+                    WS = (await import(_path.join(cliDir, rel))).default;
+                    break;
+                } catch {}
+            }
+            if (!WS) {
+                if (typeof WebSocket !== 'undefined') {
+                    WS = WebSocket; // Node 22+ built-in
+                } else {
+                    console.error('Error: WebSocket support not available');
+                    process.exit(1);
+                }
             }
         }
 
